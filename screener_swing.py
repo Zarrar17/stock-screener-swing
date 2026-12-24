@@ -10,7 +10,7 @@ import pandas as pd
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
-# Filtered Fibonacci / Harmonic Grid Levels (> 97, excluding penny stock values 1 to 97)
+# All 51 unique levels >= 100 from your uploaded grid image
 GRID_LEVELS = [
     102, 110, 123, 144, 165, 178, 199, 233, 254, 264, 288, 322, 377, 398, 411, 432, 466,
     610, 631, 644, 665, 754, 843, 987, 1008, 1021, 1062, 1076, 1131, 1220, 1364, 1597,
@@ -21,10 +21,19 @@ GRID_LEVELS = [
 # Proximity tolerance: +/- 1.0%
 TOLERANCE_PCT = 1.0
 
-# Minimum stock price filter (excludes penny stocks below Rs. 97)
-MIN_STOCK_PRICE = 97.0
+# Strictly exclude stocks priced below Rs. 100
+MIN_STOCK_PRICE = 100.0
 
-# Custom Non-Bank Stocks (merged with live Nifty 500 non-financial stocks)
+# 2026 Newly Listed Non-Financial Stocks
+NEW_2026_NON_BANK_STOCKS = [
+    "AMAGI.NS", "APPLCONTNR.NS", "ATOMBERG.NS", "CARLINDIA.NS", "CMPDI.NS",
+    "DHOOTTRANS.NS", "ENCUBE.NS", "ESDS.NS", "FRACTAL.NS", "HOTELPOLO.NS",
+    "INDOMIM.NS", "JPL.NS", "KARAMTARA.NS", "LALBABA.NS", "LALITHAA.NS",
+    "MAHACOAL.NS", "MANIPALHOS.NS", "MEHTAHITEC.NS", "MILKYMIST.NS", "SEDEMAC.NS",
+    "SETL.NS", "SHADOWFAX.NS", "UJINPHARMA.NS", "VAML.NS", "ZETWERK.NS"
+]
+
+# Custom Non-Bank Stocks
 CUSTOM_NON_BANK_STOCKS = [
     "AARTIIND.NS", "ABB.NS", "ACE.NS", "AEGISLOG.NS", "AEGISVOPAK.NS", "AEROFLEX.NS",
     "AETHER.NS", "AFCONS.NS", "AFFLE.NS", "AKUMS.NS", "ALKALI-BE.NS", "ANTHEM.NS",
@@ -88,40 +97,55 @@ CUSTOM_NON_BANK_STOCKS = [
 ]
 
 def get_combined_non_bank_tickers():
-    urls = [
-        "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
-        "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv"
+    index_url_groups = [
+        [
+            "https://nseindia.com",
+            "https://niftyindices.com"
+        ],
+        [
+            "https://nseindia.com",
+            "https://niftyindices.com"
+        ],
+        [
+            "https://nseindia.com",
+            "https://niftyindices.com"
+        ]
     ]
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "text/csv,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     }
+
     excluded_keywords = [
         "BANK", "FINANCE", "FINSERV", "FINANCIAL", "INSURANCE",
         "HOUSING", "CREDIT", "CAPITAL", "SECURITIES", "ASSET MANAGEMENT",
-        "MUTHOOT", "MANAPPURAM", "INVESTMENT", "HOLDINGS"
+        "MUTHOOT", "MANAPPURAM", "INVESTMENT", "HOLDINGS", "MICROFIN",
+        "WEALTH", "AMC", "FUNDS", "NBFC", "BROKING", "FINTECH"
     ]
-    nifty_non_bank = []
-    for url in urls:
-        try:
-            resp = requests.get(url, headers=headers, timeout=10)
-            if resp.status_code == 200 and "Symbol" in resp.text:
-                df = pd.read_csv(io.StringIO(resp.text))
-                if "Industry" in df.columns:
-                    df = df[~df["Industry"].astype(str).str.contains("Financial Services", case=False, na=False)]
-                for _, row in df.iterrows():
-                    sym = str(row["Symbol"]).strip()
-                    comp = str(row.get("Company Name", "")).upper()
-                    if not sym or sym == "DUMMYHDLVR":
-                        continue
-                    if any(word in comp for word in excluded_keywords):
-                        continue
-                    nifty_non_bank.append(f"{sym}.NS")
-                if len(nifty_non_bank) > 50:
+
+    nse_non_bank = []
+    for url_pair in index_url_groups:
+        for url in url_pair:
+            try:
+                resp = requests.get(url, headers=headers, timeout=10)
+                if resp.status_code == 200 and "Symbol" in resp.text:
+                    df = pd.read_csv(io.StringIO(resp.text))
+                    if "Industry" in df.columns:
+                        df = df[~df["Industry"].astype(str).str.contains("Financial Services", case=False, na=False)]
+                    for _, row in df.iterrows():
+                        sym = str(row["Symbol"]).strip()
+                        comp = str(row.get("Company Name", "")).upper()
+                        if not sym or sym.startswith("DUMMY"):
+                            continue
+                        if any(word in comp for word in excluded_keywords):
+                            continue
+                        nse_non_bank.append(f"{sym}.NS")
                     break
-        except Exception:
-            pass
-    return sorted(set(nifty_non_bank + CUSTOM_NON_BANK_STOCKS))
+            except Exception:
+                pass
+
+    return sorted(set(nse_non_bank + CUSTOM_NON_BANK_STOCKS + NEW_2026_NON_BANK_STOCKS))
 
 def send_telegram(message):
     url = "https://" + "api.telegram.org/bot" + BOT_TOKEN + "/sendMessage"
@@ -133,10 +157,9 @@ def check_grid_proximity(ticker, df, alerts):
         return
 
     curr_price = float(df["Close"].iloc[-1])
-    if curr_price <= MIN_STOCK_PRICE:
+    if curr_price < MIN_STOCK_PRICE:
         return
 
-    # Find the closest grid level within +/- 1.0%
     closest_level = None
     min_abs_diff_pct = 999.0
     signed_diff_pct = 0.0
@@ -151,22 +174,30 @@ def check_grid_proximity(ticker, df, alerts):
 
     if closest_level is not None:
         pos = "above" if signed_diff_pct >= 0 else "below"
-        alerts.append((min_abs_diff_pct,
-            f"🎯 *{ticker.replace('.NS', '')}*: Rs.{curr_price:.2f} | Near Level *{closest_level}* ({abs(signed_diff_pct):.2f}% {pos})"
+        alerts.append((
+            min_abs_diff_pct,
+            f"🎯 *{ticker.replace('.NS', '')}*: Rs.{curr_price:.2f} | Level *{closest_level}* ({abs(signed_diff_pct):.2f}% {pos})"
         ))
 
 def run_screener():
     ist = pytz.timezone("Asia/Kolkata")
     now_ist = datetime.datetime.now(ist)
 
+    # Skip outside NSE market hours (09:15 AM – 03:35 PM IST) on scheduled runs
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+        market_close = now_ist.replace(hour=15, minute=35, second=0, microsecond=0)
+        if not (market_open <= now_ist <= market_close):
+            return
+
     alerts = []
     tickers = get_combined_non_bank_tickers()
 
-    # Fast 2-batch download of 2-day 15m data for latest price check
+    # Fast 15m intraday fetch for immediate live price proximity check
     batch_size = 300
     for i in range(0, len(tickers), batch_size):
         batch = tickers[i:i + batch_size]
-        raw_data = yf.download(batch, period="2d", interval="15m", group_by="ticker", progress=False, threads=True)
+        raw_data = yf.download(batch, period="1d", interval="15m", group_by="ticker", progress=False, threads=True)
         if raw_data.empty:
             continue
         avail = raw_data.columns.get_level_values(0)
@@ -174,18 +205,21 @@ def run_screener():
             if ticker in avail:
                 check_grid_proximity(ticker, raw_data[ticker], alerts)
 
-    # Sort by tightest proximity (0.00% away first) and keep top 20
+    # Sort by tightest proximity (0.00% away first) and send all matching alerts
     alerts.sort(key=lambda x: x[0])
-    top_alerts = [msg for _, msg in alerts[:20]]
+    matched_msgs = [msg for _, msg in alerts]
 
-    if top_alerts:
-        header = f"📊 *Grid Level +/-1% Alert ({now_ist.strftime('%I:%M %p')})*
-
-"
-        send_telegram((header + "
-".join(top_alerts))[:4000])
-    else:
-        send_telegram(f"ℹ️ *Grid Scan ({now_ist.strftime('%I:%M %p')})*: Scanned {len(tickers)} stocks — none within +/-1% of grid levels (> Rs.97).")
+    if matched_msgs:
+        header = f"⚡ *GRID +/-1% LIVE ALERT ({now_ist.strftime('%I:%M %p')})* — {len(matched_msgs)} stocks\n\n"
+        chunk = header
+        for line in matched_msgs:
+            if len(chunk) + len(line) + 2 > 3900:
+                send_telegram(chunk)
+                chunk = line + "\n"
+            else:
+                chunk += line + "\n"
+        if chunk.strip():
+            send_telegram(chunk)
 
 if __name__ == "__main__":
     run_screener()
