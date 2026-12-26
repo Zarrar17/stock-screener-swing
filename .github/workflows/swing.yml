@@ -3,7 +3,9 @@ on:
   workflow_dispatch:
   schedule:
     # Runs every 10 mins during NSE market hours (UTC 03:45 to 10:00 = IST 9:15 AM to 3:30 PM)
-    - cron: '*/10 3-10 * * 1-5'
+        - cron: '46-58/2 3 * * 1-5'
+    - cron: '*/2 4-9 * * 1-5'
+    - cron: '0 10 * * 1-5'
 
 jobs:
   scan:
